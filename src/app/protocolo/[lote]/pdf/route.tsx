@@ -1,6 +1,7 @@
 import { Document, Page, View, Text, StyleSheet, renderToBuffer } from "@react-pdf/renderer";
 import { NextResponse } from "next/server";
 import { getLotData, type ParameterStat } from "@/lib/protocolo";
+import { formatFechaARG } from "@/lib/format";
 
 const COLORS = {
   ink: "#0b0b0b",
@@ -97,7 +98,7 @@ function ProtocoloDocument({
         <View style={styles.infoRow}>
           <Text style={styles.infoLabel}>Período de controles</Text>
           <Text style={styles.infoValue}>
-            {header.fecha_desde} — {header.fecha_hasta}
+            {formatFechaARG(header.fecha_desde)} — {formatFechaARG(header.fecha_hasta)}
           </Text>
         </View>
         <View style={styles.infoRow}>

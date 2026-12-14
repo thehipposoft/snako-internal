@@ -2,10 +2,12 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { Suspense } from "react";
+import { io } from "next/cache";
 import { supabaseServer } from "@/lib/supabase/server";
 import { StatTile } from "@/components/StatTile";
 import { BarList } from "@/components/BarList";
 import { DateRangeFilter } from "@/components/DateRangeFilter";
+import { formatFechaARG } from "@/lib/format";
 import { rpcList, rpcSingle } from "@/lib/supabase/rpc";
 
 export const metadata: Metadata = {
@@ -56,6 +58,18 @@ function sanitizeDate(value: string | undefined): string | null {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
 }
 
+// Fecha (YYYY-MM-DD) de hace 7 días, usada como "desde" por defecto cuando no hay ningún
+// filtro de fecha explícito en la URL (pedido de Snacko: ver de entrada solo la última
+// semana, sin perder la posibilidad de mirar más atrás con el filtro de fechas de siempre).
+// `await io()` antes de leer la hora: con cacheComponents, Next exige marcar que el valor
+// cambia en cada request (si no, lo congelaría en el shell estático).
+async function sevenDaysAgoISO(): Promise<string> {
+  await io();
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() - 7);
+  return d.toISOString().slice(0, 10);
+}
+
 async function getDeviationsData(desde: string | null, hasta: string | null) {
   const supabase = supabaseServer();
   const range = { p_date_from: desde, p_date_to: hasta };
@@ -95,11 +109,16 @@ function resampleBadge(row: DeviationRow) {
 async function DeviationsContent({
   desde,
   hasta,
+  accionesTodas,
+  toggleAccionesHref,
 }: {
   desde: string | null;
   hasta: string | null;
+  accionesTodas: boolean;
+  toggleAccionesHref: string;
 }) {
   const { resample, byParameter, byAction, detail } = await getDeviationsData(desde, hasta);
+  const byActionShown = accionesTodas ? byAction : byAction.slice(0, 10);
 
   return (
     <>
@@ -144,13 +163,21 @@ async function DeviationsContent({
           </h2>
           <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-950">
             <BarList
-              rows={byAction.map((r) => ({
+              rows={byActionShown.map((r) => ({
                 label: r.corrective_action,
                 value: r.desviaciones,
               }))}
               labelWidthClassName="w-full max-w-[55%] sm:max-w-[60%]"
             />
           </div>
+          {byAction.length > 10 && (
+            <a
+              href={toggleAccionesHref}
+              className="text-xs font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-400"
+            >
+              {accionesTodas ? "Ver solo las 10 más comunes" : `Ver todas (${byAction.length})`}
+            </a>
+          )}
         </div>
       </section>
 
@@ -179,7 +206,7 @@ async function DeviationsContent({
                 // (ej. Humedad mide humedad_pct + 3 defectos) — control_event_id solo no
                 // alcanza como key.
                 <tr key={`${row.control_event_id}-${row.param_key}`}>
-                  <td className="px-4 py-3 text-zinc-500">{row.event_date}</td>
+                  <td className="px-4 py-3 text-zinc-500">{formatFechaARG(row.event_date)}</td>
                   <td className="px-4 py-3 text-zinc-500 tabular-nums">
                     {row.event_time ? row.event_time.slice(0, 5) : "—"}
                   </td>
@@ -237,21 +264,60 @@ function DeviationsSkeleton() {
   );
 }
 
-type SearchParams = Promise<{ desde?: string; hasta?: string }>;
+type SearchParams = Promise<{
+  desde?: string;
+  hasta?: string;
+  todo?: string;
+  accionesTodas?: string;
+}>;
 
 // searchParams se lee dentro de <Suspense> para que el resto de la página
 // se prerenderice como shell estático (cacheComponents).
 async function FilteredDeviationsContent({ searchParams }: { searchParams: SearchParams }) {
   const params = await searchParams;
-  const desde = sanitizeDate(params.desde);
-  const hasta = sanitizeDate(params.hasta);
+  const verTodo = params.todo === "1";
+  const explicitDesde = sanitizeDate(params.desde);
+  const explicitHasta = sanitizeDate(params.hasta);
+  // Sin filtro de fecha explícito (ni el flag ?todo=1 para ver todo el historial), mostramos
+  // por defecto solo los últimos 7 días — el filtro de fechas de siempre sigue disponible
+  // para mirar más atrás (pedido de Snacko, reunión 2026-12-11).
+  const usandoDefault = !explicitDesde && !explicitHasta && !verTodo;
+  const desde = usandoDefault ? await sevenDaysAgoISO() : explicitDesde;
+  const hasta = explicitHasta;
+  const accionesTodas = params.accionesTodas === "1";
+
+  const toggleParams = new URLSearchParams();
+  if (params.desde) toggleParams.set("desde", params.desde);
+  if (params.hasta) toggleParams.set("hasta", params.hasta);
+  if (params.todo) toggleParams.set("todo", params.todo);
+  if (!accionesTodas) toggleParams.set("accionesTodas", "1");
+  const toggleAccionesHref = `/desviaciones?${toggleParams.toString()}`;
 
   return (
     <>
       <DateRangeFilter basePath="/desviaciones" desde={desde} hasta={hasta} />
+      {usandoDefault && (
+        <p className="-mt-6 text-xs text-zinc-400">
+          Mostrando los últimos 7 días (desde el {formatFechaARG(desde)}).{" "}
+          <a
+            href="/desviaciones?todo=1"
+            className="font-medium text-sky-700 underline-offset-2 hover:underline dark:text-sky-400"
+          >
+            Ver todo el historial
+          </a>
+        </p>
+      )}
 
-      <Suspense key={`${desde ?? ""}_${hasta ?? ""}`} fallback={<DeviationsSkeleton />}>
-        <DeviationsContent desde={desde} hasta={hasta} />
+      <Suspense
+        key={`${desde ?? ""}_${hasta ?? ""}_${accionesTodas}`}
+        fallback={<DeviationsSkeleton />}
+      >
+        <DeviationsContent
+          desde={desde}
+          hasta={hasta}
+          accionesTodas={accionesTodas}
+          toggleAccionesHref={toggleAccionesHref}
+        />
       </Suspense>
     </>
   );

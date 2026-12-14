@@ -6,7 +6,7 @@ import { supabaseServer } from "@/lib/supabase/server";
 import { StatTile } from "@/components/StatTile";
 import { BarList } from "@/components/BarList";
 import { TrendChart } from "@/components/TrendChart";
-import { DateRangeFilter, type ProductOption } from "@/components/DateRangeFilter";
+import { DateRangeFilter, type ProductOption, type EmployeeOption } from "@/components/DateRangeFilter";
 import { rpcList, rpcSingle } from "@/lib/supabase/rpc";
 
 export const metadata: Metadata = {
@@ -73,11 +73,14 @@ function sanitizeDate(value: string | undefined): string | null {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
 }
 
-// Solo deja pasar un id numérico (lo que manda el <select> de producto) — cualquier otra
-// cosa en el query string se ignora en vez de romper la consulta a Supabase.
-function sanitizeProductId(value: string | undefined): number | null {
-  if (!value) return null;
-  return /^\d+$/.test(value) ? Number(value) : null;
+// Solo deja pasar ids numéricos (lo que manda un <select multiple>, que Next.js entrega
+// como string | string[] | undefined según cuántas opciones se hayan elegido) — cualquier
+// otro valor en el query string se ignora en vez de romper la consulta a Supabase. Devuelve
+// [] cuando no hay selección (equivale a "todos", sin filtrar).
+function sanitizeIdList(value: string | string[] | undefined): number[] {
+  if (!value) return [];
+  const values = Array.isArray(value) ? value : [value];
+  return values.filter((v) => /^\d+$/.test(v)).map(Number);
 }
 
 async function getProductOptions(): Promise<ProductOption[]> {
@@ -87,10 +90,18 @@ async function getProductOptions(): Promise<ProductOption[]> {
   return (data ?? []) as ProductOption[];
 }
 
+async function getEmployeeOptions(): Promise<EmployeeOption[]> {
+  const supabase = supabaseServer();
+  const { data, error } = await supabase.from("employee").select("id, full_name").order("full_name");
+  if (error) throw new Error(`employee list: ${error.message}`);
+  return (data ?? []) as EmployeeOption[];
+}
+
 async function getDashboardData(
   desde: string | null,
   hasta: string | null,
-  productoId: number | null
+  productoIds: number[],
+  responsableIds: number[]
 ) {
   const supabase = supabaseServer();
   const range = { p_date_from: desde, p_date_to: hasta };
@@ -102,11 +113,14 @@ async function getDashboardData(
       rpcList<GroupRow>(supabase, "quality_by_line", range),
       rpcList<GroupRow>(supabase, "quality_by_shift", range),
       rpcList<FormRow>(supabase, "quality_by_form", range),
-      rpcList<GroupRow>(supabase, "quality_by_employee", range),
+      rpcList<GroupRow>(supabase, "quality_by_employee", {
+        ...range,
+        p_employee_ids: responsableIds.length > 0 ? responsableIds : null,
+      }),
       rpcSingle<ResampleRate>(supabase, "quality_resample_rate", range),
       rpcList<ParamAverageRow>(supabase, "quality_parameter_averages", {
         ...range,
-        p_product_id: productoId,
+        p_product_ids: productoIds.length > 0 ? productoIds : null,
       }),
     ]);
 
@@ -160,14 +174,16 @@ function formatWeek(iso: string) {
 async function DashboardContent({
   desde,
   hasta,
-  productoId,
+  productoIds,
+  responsableIds,
 }: {
   desde: string | null;
   hasta: string | null;
-  productoId: number | null;
+  productoIds: number[];
+  responsableIds: number[];
 }) {
   const { overview, trend, byLine, byShift, byForm, byEmployee, resample, paramAverages } =
-    await getDashboardData(desde, hasta, productoId);
+    await getDashboardData(desde, hasta, productoIds, responsableIds);
 
   const { lines, paramRows } = pivotParamAverages(paramAverages);
 
@@ -278,8 +294,9 @@ async function DashboardContent({
         </div>
         <p className="text-xs text-zinc-400">
           Promedio de cada parámetro medido durante el período filtrado, por línea de
-          producción. El filtro de producto (arriba) se aplica solo a esta tabla. "SAL (%)"
-          es el promedio de las dos lecturas que se toman por muestra.
+          producción. El filtro de producto (arriba) se aplica solo a esta tabla y acepta
+          elegir varios productos a la vez. "SAL (%)" es el promedio de las dos lecturas que
+          se toman por muestra.
         </p>
       </section>
 
@@ -388,7 +405,12 @@ function DashboardSkeleton() {
   );
 }
 
-type SearchParams = Promise<{ desde?: string; hasta?: string; producto?: string }>;
+type SearchParams = Promise<{
+  desde?: string;
+  hasta?: string;
+  producto?: string | string[];
+  responsable?: string | string[];
+}>;
 
 // searchParams se lee dentro de <Suspense> para que el resto de la página
 // se prerenderice como shell estático (cacheComponents).
@@ -396,8 +418,12 @@ async function FilteredDashboardContent({ searchParams }: { searchParams: Search
   const params = await searchParams;
   const desde = sanitizeDate(params.desde);
   const hasta = sanitizeDate(params.hasta);
-  const productoId = sanitizeProductId(params.producto);
-  const productOptions = await getProductOptions();
+  const productoIds = sanitizeIdList(params.producto);
+  const responsableIds = sanitizeIdList(params.responsable);
+  const [productOptions, employeeOptions] = await Promise.all([
+    getProductOptions(),
+    getEmployeeOptions(),
+  ]);
 
   return (
     <>
@@ -405,15 +431,22 @@ async function FilteredDashboardContent({ searchParams }: { searchParams: Search
         basePath="/"
         desde={desde}
         hasta={hasta}
-        productoId={productoId}
+        productoIds={productoIds}
         productOptions={productOptions}
+        responsableIds={responsableIds}
+        employeeOptions={employeeOptions}
       />
 
       <Suspense
-        key={`${desde ?? ""}_${hasta ?? ""}_${productoId ?? ""}`}
+        key={`${desde ?? ""}_${hasta ?? ""}_${productoIds.join(",")}_${responsableIds.join(",")}`}
         fallback={<DashboardSkeleton />}
       >
-        <DashboardContent desde={desde} hasta={hasta} productoId={productoId} />
+        <DashboardContent
+          desde={desde}
+          hasta={hasta}
+          productoIds={productoIds}
+          responsableIds={responsableIds}
+        />
       </Suspense>
     </>
   );

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { getLotData, type ParameterStat } from "@/lib/protocolo";
+import { formatFechaARG } from "@/lib/format";
 
 export async function generateMetadata({
   params,
@@ -101,8 +102,8 @@ async function LoteContent({ params }: { params: Promise<{ lote: string }> }) {
           </div>
         </div>
         <p className="text-zinc-600 dark:text-zinc-400">
-          {header.product_name ?? "Producto sin asignar"} · {header.fecha_desde} —{" "}
-          {header.fecha_hasta} · {header.controles} controles
+          {header.product_name ?? "Producto sin asignar"} · {formatFechaARG(header.fecha_desde)} —{" "}
+          {formatFechaARG(header.fecha_hasta)} · {header.controles} controles
         </p>
       </header>
 

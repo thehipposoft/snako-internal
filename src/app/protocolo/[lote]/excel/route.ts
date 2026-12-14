@@ -1,6 +1,7 @@
 import ExcelJS from "exceljs";
 import { NextResponse } from "next/server";
 import { getLotData, type ParameterStat } from "@/lib/protocolo";
+import { formatFechaARG } from "@/lib/format";
 
 const HEADER_FILL: ExcelJS.FillPattern = {
   type: "pattern",
@@ -68,7 +69,7 @@ export async function GET(
   const infoRows: [string, string][] = [
     ["Producto", header.product_name ?? "Sin asignar"],
     ["Lote", header.lot_reference],
-    ["Período de controles", `${header.fecha_desde} — ${header.fecha_hasta}`],
+    ["Período de controles", `${formatFechaARG(header.fecha_desde)} — ${formatFechaARG(header.fecha_hasta)}`],
     ["Controles totales", String(header.controles)],
     ["Generado", new Date().toLocaleDateString("es-AR")],
   ];
